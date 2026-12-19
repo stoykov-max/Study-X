@@ -1,0 +1,6 @@
+{
+  "name": "STUDY X",
+  "description": "Universal education platform for Classes 1–12 and competitive exam aspirants. Learn. Analyse. Improve. Dominate.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

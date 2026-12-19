@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Private student account profile, board configuration, goals, and theme preference isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "grade": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "board": {
+          "type": "string",
+          "enum": [
+            "CBSE",
+            "ICSE",
+            "IB Diploma",
+            "IGCSE",
+            "State Board",
+            "JEE Main / Advanced",
+            "NEET UG"
+          ]
+        },
+        "targetExam": { "type": "string", "maxLength": 120 },
+        "dailyGoalHours": { "type": "number" },
+        "weeklyGoalHours": { "type": "number" },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "streakDays": { "type": "integer" },
+        "sampleSeeded": { "type": "boolean" },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "grade",
+        "board",
+        "dailyGoalHours",
+        "weeklyGoalHours",
+        "theme",
+        "sampleSeeded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "A student-owned academic subject with exam date and color accent.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "instructor": { "type": "string", "maxLength": 120 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "maxLength": 7 },
+        "description": { "type": "string", "maxLength": 400 },
+        "examDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "code", "color", "examDate", "createdAt", "updatedAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "A student-owned syllabus chapter belonging to a subject, containing a bounded list of topics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "order": { "type": "integer" },
+        "weightageMarks": { "type": "number" },
+        "targetDate": { "type": "string", "maxLength": 32 },
+        "topics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "subjectId", "title", "order", "weightageMarks", "targetDate", "topics", "createdAt", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "A student's completed examination attempt with marks, negative marking, and bounded question reviews.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subjectIds": { "type": "array" },
+        "date": { "type": "string", "maxLength": 32 },
+        "durationMinutes": { "type": "number" },
+        "timeSpentSeconds": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "obtainedMarks": { "type": "number" },
+        "negativeMarksTotal": { "type": "number" },
+        "percentage": { "type": "number" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "unattemptedCount": { "type": "integer" },
+        "pendingReviewCount": { "type": "integer" },
+        "negativeMarkingEnabled": { "type": "boolean" },
+        "negativeMarksMcq": { "type": "number" },
+        "reviews": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "examTitle",
+        "subjectIds",
+        "date",
+        "totalMarks",
+        "obtainedMarks",
+        "negativeMarksTotal",
+        "percentage",
+        "correctCount",
+        "incorrectCount",
+        "unattemptedCount",
+        "pendingReviewCount",
+        "negativeMarkingEnabled",
+        "negativeMarksMcq",
+        "reviews",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyTask": {
+      "title": "StudyTask",
+      "description": "A student-owned study planner task.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "durationMinutes": { "type": "number" },
+        "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+        "completed": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["Revision", "Practice", "Lecture", "Mock Test", "Reading"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "subjectId", "dueDate", "durationMinutes", "priority", "completed", "type", "createdAt", "updatedAt"]
+    },
+    "ScheduleBlock": {
+      "title": "ScheduleBlock",
+      "description": "A recurring weekly schedule block owned by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dayOfWeek": { "type": "integer" },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "dayOfWeek", "startTime", "endTime", "subjectId", "title", "completed", "createdAt", "updatedAt"]
+    },
+    "ExamCountdown": {
+      "title": "ExamCountdown",
+      "description": "An upcoming exam milestone owned by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "syllabusNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "date", "syllabusNote", "createdAt", "updatedAt"]
+    },
+    "StudyResource": {
+      "title": "StudyResource",
+      "description": "A personal resource entry or bookmarked study guide owned by a student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["Formula Sheet", "Lecture Notes", "Past Paper", "Reference Guide", "Summary"] },
+        "format": { "type": "string", "enum": ["PDF Guide", "Notes", "Worksheet", "Archive"] },
+        "sizeLabel": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 32 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "bookmarked": { "type": "boolean" },
+        "isCustom": { "type": "boolean" },
+        "externalUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "subjectId", "category", "format", "sizeLabel", "updatedAt", "summary", "bookmarked", "createdAt"]
+    },
+    "TutorMessage": {
+      "title": "TutorMessage",
+      "description": "A saved AI Tutor conversation message isolated inside the student's account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant", "error"] },
+        "mode": { "type": "string", "enum": ["concept", "step-by-step", "doubt", "summary", "practice"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "model": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "role", "mode", "content", "timestamp", "subjectName", "createdAt"]
+    },
+    "ActivityDay": {
+      "title": "ActivityDay",
+      "description": "A student's daily logged study activity record.",
+      "type": "object",
+      "properties": {
+        "dayKey": { "type": "string", "maxLength": 20 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "day": { "type": "string", "maxLength": 12 },
+        "hours": { "type": "number" },
+        "target": { "type": "number" },
+        "topicsCompleted": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dayKey", "ownerId", "day", "hours", "target", "topicsCompleted", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Private student profile, academic track, and theme preferences. Strictly readable and writable only by the owning authenticated student."
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subjects configured by the student."
+    },
+    "/users/{userId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Syllabus chapters and bounded topics array for the student."
+    },
+    "/users/{userId}/examAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Exam attempts, scores, negative marking records, and answer reviews owned by the student."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudyTask" },
+      "description": "Daily planner tasks owned by the student."
+    },
+    "/users/{userId}/scheduleBlocks/{blockId}": {
+      "schema": { "$ref": "#/entities/ScheduleBlock" },
+      "description": "Weekly study schedule blocks owned by the student."
+    },
+    "/users/{userId}/examCountdowns/{countdownId}": {
+      "schema": { "$ref": "#/entities/ExamCountdown" },
+      "description": "Exam countdown milestones owned by the student."
+    },
+    "/users/{userId}/resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/StudyResource" },
+      "description": "Study library notes and bookmarks owned by the student."
+    },
+    "/users/{userId}/tutorHistory/{messageId}": {
+      "schema": { "$ref": "#/entities/TutorMessage" },
+      "description": "Saved AI Tutor conversation messages owned by the student."
+    },
+    "/users/{userId}/activity/{dayKey}": {
+      "schema": { "$ref": "#/entities/ActivityDay" },
+      "description": "Daily study hours activity logs owned by the student."
+    }
+  }
+}
