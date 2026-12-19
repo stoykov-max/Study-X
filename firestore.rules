@@ -23,7 +23,8 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      // All student profile and record reads require the same verified identity as writes.
+      return isVerified() && request.auth.uid == userId;
     }
 
     function isVerifiedOwner(userId) {

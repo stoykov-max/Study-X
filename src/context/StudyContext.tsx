@@ -23,7 +23,9 @@ import {
   deleteSubjectAndChaptersDoc,
   deleteTaskDoc,
   ensureStudentProfile,
+  exportStudentBackup,
   importStudentBackupToFirestore,
+  replaceStudentSyllabus,
   seedStarterCurriculumBatch,
   subscribeToStudentData,
   toggleBookmarkResourceDoc,
@@ -101,8 +103,8 @@ interface StudyContextValue {
     mode?: 'add' | 'set';
   }) => Promise<void>;
   activitySummary: ActivityPeriodSummary;
-  exportBackup: () => string;
-  importBackup: (rawJson: string) => Promise<void>;
+  exportBackup: () => Promise<string>;
+  importBackup: (rawJson: string) => Promise<string[]>;
   resetAllData: () => Promise<void>;
 }
 
@@ -530,8 +532,7 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
     async (board: EducationBoard, grade: string) => {
       if (!uid) return;
       try {
-        await clearAllStudentSubcollections(uid);
-        await seedStarterCurriculumBatch(uid, board, grade);
+        await replaceStudentSyllabus(uid, board, grade);
       } catch (err) {
         reportError(err);
         throw err;
@@ -689,18 +690,18 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
 
   const clearTutorHistory = useCallback(() => {
     if (!uid) return;
-    void clearTutorHistoryDocs(
-      uid,
-      tutorHistory.map((m) => m.id),
-    ).catch(reportError);
-  }, [uid, tutorHistory, reportError]);
+    void clearTutorHistoryDocs(uid).catch(reportError);
+  }, [uid, reportError]);
 
-  const exportBackup = useCallback(() => JSON.stringify(data, null, 2), [data]);
+  const exportBackup = useCallback(async () => {
+    if (!uid) throw new Error('You must be signed in to export a backup.');
+    return exportStudentBackup(uid);
+  }, [uid]);
 
   const importBackup = useCallback(
     async (rawJson: string) => {
       if (!uid) throw new Error('You must be signed in to import a backup.');
-      await importStudentBackupToFirestore(uid, rawJson);
+      return importStudentBackupToFirestore(uid, rawJson);
     },
     [uid],
   );

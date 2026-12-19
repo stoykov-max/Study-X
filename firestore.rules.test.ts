@@ -36,6 +36,11 @@ describe('STUDY X Firestore Security Rules Static & Contract Audit', () => {
     }
   });
 
+  it('requires verified ownership for profile and subcollection reads', () => {
+    assert.match(rules, /function isOwner\(userId\)\s*\{\s*\/\/ All student profile and record reads require the same verified identity as writes\.\s*return isVerified\(\) && request\.auth\.uid == userId;/);
+    assert.match(rules, /function isVerified\(\)\s*\{\s*return isSignedIn\(\) && request\.auth\.token\.email_verified == true;/);
+  });
+
   it('enforces ownerId equality on every subcollection list rule (no bare list)', () => {
     const subcollections = [
       'subjects',
@@ -112,8 +117,8 @@ describe('Simulated Cross-Account Isolation Policy Model (No Live Emulator)', ()
   ): boolean {
     if (!auth) return false;
     const isOwner = auth.uid === pathUserId;
-    if (op === 'get') return isOwner;
-    if (op === 'list') return isOwner && docOwnerId === auth.uid;
+    if (op === 'get') return isOwner && auth.email_verified;
+    if (op === 'list') return isOwner && auth.email_verified && docOwnerId === auth.uid;
     return isOwner && auth.email_verified && docOwnerId === auth.uid;
   }
 
@@ -126,6 +131,10 @@ describe('Simulated Cross-Account Isolation Policy Model (No Live Emulator)', ()
     assert.equal(canAccessSubcollection(studentA, 'uid-a', 'get', 'uid-a'), true);
     assert.equal(canAccessSubcollection(studentA, 'uid-a', 'list', 'uid-a'), true);
     assert.equal(canAccessSubcollection(studentA, 'uid-a', 'update', 'uid-a'), true);
+
+    // An unverified account cannot read student records even when the UID matches.
+    assert.equal(canAccessSubcollection(unverifiedA, 'uid-a', 'get', 'uid-a'), false);
+    assert.equal(canAccessSubcollection(unverifiedA, 'uid-a', 'list', 'uid-a'), false);
 
     // Student B cannot read/list/create/update/delete Student A records
     for (const op of ['get', 'list', 'create', 'update', 'delete'] as const) {
@@ -145,4 +154,3 @@ describe('Simulated Cross-Account Isolation Policy Model (No Live Emulator)', ()
     assert.equal(canAccessSubcollection(unverifiedA, 'uid-a', 'delete', 'uid-a'), false);
   });
 });
-

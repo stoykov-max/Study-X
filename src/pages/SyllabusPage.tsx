@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import { BOARD_OPTIONS, GRADE_OPTIONS } from '../data/seedData';
 import type { EducationBoard } from '../types/study';
 import {
@@ -25,6 +26,9 @@ export function SyllabusPage() {
   const [templateBoard, setTemplateBoard] = useState<EducationBoard>(data.profile.board);
   const [templateGrade, setTemplateGrade] = useState<string>(data.profile.grade);
   const [confirmTemplateOpen, setConfirmTemplateOpen] = useState(false);
+  const [isApplyingTemplate, setIsApplyingTemplate] = useState(false);
+  const [templateMessage, setTemplateMessage] = useState('');
+  const [templateError, setTemplateError] = useState('');
 
   // Add Subject form
   const [subName, setSubName] = useState('');
@@ -94,6 +98,17 @@ export function SyllabusPage() {
         sampleNotice={data.isSampleData}
       />
 
+      {templateMessage && (
+        <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
+          {templateMessage}
+        </p>
+      )}
+      {templateError && (
+        <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
+          {templateError}
+        </p>
+      )}
+
       {/* Board & Grade Template Configurator */}
       <Surface className="p-6">
         <SectionHeader
@@ -108,6 +123,7 @@ export function SyllabusPage() {
             <select
               id="board-select"
               value={templateBoard}
+              disabled={isApplyingTemplate}
               onChange={(e) => setTemplateBoard(e.target.value as EducationBoard)}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#3B82F6] focus:outline-none dark:border-slate-700 dark:bg-[#0B1224] dark:text-slate-100"
             >
@@ -125,6 +141,7 @@ export function SyllabusPage() {
             <select
               id="grade-select"
               value={templateGrade}
+              disabled={isApplyingTemplate}
               onChange={(e) => setTemplateGrade(e.target.value)}
               className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#3B82F6] focus:outline-none dark:border-slate-700 dark:bg-[#0B1224] dark:text-slate-100"
             >
@@ -138,8 +155,9 @@ export function SyllabusPage() {
           <div>
             <button
               type="button"
+              disabled={isApplyingTemplate}
               onClick={() => setConfirmTemplateOpen(true)}
-              className="h-10 w-full rounded-lg bg-[#3B82F6] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#2563EB]"
+              className="h-10 w-full rounded-lg bg-[#3B82F6] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60"
             >
               Load Template Structure
             </button>
@@ -355,16 +373,27 @@ export function SyllabusPage() {
 
       <ConfirmDialog
         open={confirmTemplateOpen}
-        title="Replace current syllabus with template?"
-        description={`This switches your profile to ${templateBoard} (${templateGrade}) and loads the corresponding starter subjects and chapters.`}
-        confirmLabel="Load Template"
+        title="Replace syllabus only?"
+        description={`This replaces only your subjects and chapters with the ${templateBoard} (${templateGrade}) starter template. Exam attempts, tasks, schedule blocks, countdowns, resources, tutor history, and activity records will be kept.`}
+        confirmLabel={isApplyingTemplate ? 'Replacing…' : 'Replace Syllabus'}
+        confirmDisabled={isApplyingTemplate}
+        cancelDisabled={isApplyingTemplate}
         onConfirm={() => {
-          void applyBoardTemplate(templateBoard, templateGrade).catch(() => {
-            // Surfaced via AppShell Firestore error banner
-          });
-          setConfirmTemplateOpen(false);
+          if (isApplyingTemplate) return;
+          setIsApplyingTemplate(true);
+          setTemplateError('');
+          setTemplateMessage('');
+          void applyBoardTemplate(templateBoard, templateGrade)
+            .then(() => setTemplateMessage('Syllabus replaced. Other student records were preserved.'))
+            .catch((err: unknown) => setTemplateError(formatFirestoreErrorMessage(err)))
+            .finally(() => {
+              setIsApplyingTemplate(false);
+              setConfirmTemplateOpen(false);
+            });
         }}
-        onCancel={() => setConfirmTemplateOpen(false)}
+        onCancel={() => {
+          if (!isApplyingTemplate) setConfirmTemplateOpen(false);
+        }}
       />
     </div>
   );

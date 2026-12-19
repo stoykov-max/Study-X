@@ -6,12 +6,10 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
   type TutorMode,
-  AuthVerificationError,
   createRateLimiter,
-  extractBearerToken,
-  validateTutorPayload,
   verifyFirebaseIdToken,
 } from './server/authAndRateLimit.ts';
+import { createTutorHandler } from './server/tutorRoute.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -89,138 +87,38 @@ async function startServer() {
     });
   });
 
-  app.post('/api/ai/tutor', async (req: Request, res: Response) => {
-    // 1. Verify Firebase ID token & email verification BEFORE checking API config or calling Gemini
-    let authenticatedUid: string;
-    try {
-      const token = extractBearerToken(req.headers.authorization);
+  app.post('/api/ai/tutor', createTutorHandler({
+    verifyToken: async (token) => {
       const verified = await verifyFirebaseIdToken(token, {
         projectId: FIREBASE_PROJECT_ID,
         requireEmailVerified: true,
       });
-      authenticatedUid = verified.uid;
-    } catch (err: unknown) {
-      if (err instanceof AuthVerificationError) {
-        res.status(err.status).json({ error: err.message, code: err.code });
-        return;
-      }
-      res.status(401).json({
-        error: 'Unable to verify student session. Please sign in again.',
-        code: 'AUTH_VERIFICATION_FAILED',
-      });
-      return;
-    }
-
-    // 2. Enforce per-student rate limits (minute burst + hourly budget)
-    const minCheck = tutorMinuteLimiter.check(`uid:${authenticatedUid}`);
-    if (!minCheck.allowed) {
-      res.setHeader('Retry-After', String(minCheck.retryAfterSec));
-      res.status(429).json({
-        error: `Too many AI Tutor requests. Please wait ${minCheck.retryAfterSec}s before sending another question.`,
-        code: 'RATE_LIMITED_MINUTE',
-      });
-      return;
-    }
-    const hourCheck = tutorHourLimiter.check(`uid:${authenticatedUid}`);
-    if (!hourCheck.allowed) {
-      res.setHeader('Retry-After', String(hourCheck.retryAfterSec));
-      res.status(429).json({
-        error: 'Hourly AI Tutor limit reached for this account. Please try again later.',
-        code: 'RATE_LIMITED_HOUR',
-      });
-      return;
-    }
-
-    // 3. Strictly validate request fields and length limits
-    const validation = validateTutorPayload(req.body);
-    if (!validation.ok) {
-      res.status(400).json({ error: validation.error, code: validation.code });
-      return;
-    }
-    const { prompt, mode, subject, chapter, grade, board, history } = validation.data;
-
-    // 4. Verify server-side Gemini configuration
-    const client = getGeminiClient();
-    if (!client) {
-      res.status(503).json({
-        error: 'AI Tutor is not configured on this server yet. Add GEMINI_API_KEY in the Secrets panel to enable live responses.',
-        code: 'AI_NOT_CONFIGURED',
-      });
-      return;
-    }
-
-    const systemInstruction = [
-      'You are the STUDY X Academic Tutor, a rigorous, clear, encouraging educator for students across Classes 1–12 and competitive exams.',
-      `Student context: ${grade} · ${board} · Subject: ${subject}${chapter ? ` · Chapter: ${chapter}` : ''}.`,
-      MODE_INSTRUCTIONS[mode],
-      'Use clean Markdown with short headings, bullet points, and clear plain-text or Unicode math notation. Never fabricate citations or claim external actions.',
-    ].join('\n');
-
-    const conversationContext =
-      history.length > 0
-        ? `Previous context:\n${history
-            .map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.content}`)
-            .join('\n')}\n\nCurrent student request:\n${prompt}`
+      return verified.uid;
+    },
+    minuteLimiter: tutorMinuteLimiter,
+    hourLimiter: tutorHourLimiter,
+    isConfigured: () => Boolean(getGeminiClient()),
+    generate: async ({ prompt, mode, subject, chapter, grade, board, history }) => {
+      const client = getGeminiClient();
+      if (!client) return null;
+      const systemInstruction = [
+        'You are the STUDY X Academic Tutor, a rigorous, clear, encouraging educator for students across Classes 1–12 and competitive exams.',
+        `Student context: ${grade} · ${board} · Subject: ${subject}${chapter ? ` · Chapter: ${chapter}` : ''}.`,
+        MODE_INSTRUCTIONS[mode],
+        'Use clean Markdown with short headings, bullet points, and clear plain-text or Unicode math notation. Never fabricate citations or claim external actions.',
+      ].join('\n');
+      const conversationContext = history.length > 0
+        ? `Previous context:\n${history.map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.content}`).join('\n')}\n\nCurrent student request:\n${prompt}`
         : prompt;
-
-    try {
       const interaction = await client.interactions.create({
         model: 'gemini-helium',
         input: conversationContext,
         system_instruction: systemInstruction,
         store: false,
       });
-
-      const reply = interaction.output_text?.trim();
-      if (!reply) {
-        res.status(502).json({
-          error: 'The AI service returned an empty response. Please try rephrasing your question.',
-          code: 'EMPTY_RESPONSE',
-        });
-        return;
-      }
-
-      res.setHeader('X-RateLimit-Remaining', String(minCheck.remaining));
-      res.json({
-        reply,
-        mode,
-        model: 'gemini-helium',
-        requestedByUid: authenticatedUid,
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Unexpected server error';
-      const isAuth =
-        message.includes('API_KEY_INVALID') ||
-        message.includes('PERMISSION_DENIED') ||
-        message.includes('403') ||
-        message.includes('401');
-      const isQuota =
-        message.includes('RESOURCE_EXHAUSTED') || message.includes('429');
-
-      if (isAuth) {
-        res.status(502).json({
-          error: 'The server Gemini API key is invalid or lacks permission. Please verify it in Settings > Secrets.',
-          code: 'API_KEY_ERROR',
-        });
-        return;
-      }
-      if (isQuota) {
-        res.status(429).json({
-          error: 'Rate limit or quota reached for the Gemini API key. Please wait a moment and try again.',
-          code: 'QUOTA_EXCEEDED',
-        });
-        return;
-      }
-
-      // Log minimal non-PII diagnostic info (UID prefix only, never prompt text or tokens)
-      console.error(`AI Tutor upstream error [uid:${authenticatedUid.slice(0, 8)}]:`, message.slice(0, 200));
-      res.status(502).json({
-        error: 'Unable to reach the AI Tutor service right now. Please try again shortly.',
-        code: 'UPSTREAM_ERROR',
-      });
-    }
-  });
+      return interaction.output_text?.trim() ?? null;
+    },
+  }));
 
   // Handle malformed/oversized JSON bodies explicitly
   app.use((err: unknown, _req: Request, res: Response, next: (e?: unknown) => void) => {
