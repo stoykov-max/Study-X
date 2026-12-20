@@ -77,6 +77,13 @@ export interface CurriculumNode {
   provenance: NodeProvenance;
   /** Retired nodes stay in the data; they are never deleted. */
   retired: boolean;
+  /**
+   * False for topics the board lists in the syllabus but does not assess in the annual exam
+   * (formative only). Treated as true when missing.
+   */
+  assessedInAnnualExam?: boolean;
+  /** Open question for the reviewer (for example, a conflict inside the source document). */
+  reviewNote?: string;
 }
 
 export type ProgressStatus =
