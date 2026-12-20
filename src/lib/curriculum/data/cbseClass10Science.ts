@@ -58,18 +58,15 @@ const UNITS: UnitSpec[] = [
       { slug: 'ch02', origin: 'owner', title: 'Acids, Bases and Salts', topics: [
         'Acids and bases: definitions in terms of H+ and OH- ions', 'Identifying acids and bases with indicators',
         'Chemical properties, examples and uses', 'Neutralisation', 'The pH scale and its importance in everyday life',
-        'Sodium hydroxide, bleaching powder, baking soda, washing soda and plaster of Paris: preparation and uses'],
-        note: 'The source text marks several Unit I topics as formative-only in one place, but its closing note names only Periodic Classification. Treated as assessed; confirm with your teacher.' },
+        'Sodium hydroxide, bleaching powder, baking soda, washing soda and plaster of Paris: preparation and uses'] },
       { slug: 'ch03', origin: 'owner', title: 'Metals and Non-Metals', topics: [
         'Properties of metals and non-metals', 'Reactivity series', 'Formation and properties of ionic compounds',
-        'Basic metallurgical processes', 'Corrosion and its prevention'],
-        note: 'Same formative-only ambiguity as Acids, Bases and Salts.' },
+        'Basic metallurgical processes', 'Corrosion and its prevention'] },
       { slug: 'ch04', origin: 'owner', title: 'Carbon and Its Compounds', topics: [
         'Covalent bonds: formation and properties of covalent compounds', 'Versatile nature of carbon',
         'Hydrocarbons: saturated and unsaturated, homologous series', 'Nomenclature of carbon compounds with functional groups',
         'Chemical properties: combustion, oxidation, addition and substitution', 'Ethanol and ethanoic acid: properties and uses',
-        'Soaps and detergents'],
-        note: 'Same formative-only ambiguity as Acids, Bases and Salts.' },
+        'Soaps and detergents'] },
       { slug: 'ch05', origin: 'official', title: 'Periodic Classification of Elements', assessed: false, note: NOT_IN_OWNER_LIST, topics: [
         'Dobereiner\'s triads', 'Newlands\' law of octaves', 'Mendeleev\'s periodic table', 'Modern periodic table',
         'Metallic and non-metallic properties'] },
