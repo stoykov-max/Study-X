@@ -333,20 +333,45 @@ service cloud.firestore {
         && (!('revisionCount' in data) || (data.revisionCount is int && data.revisionCount >= 0 && data.revisionCount <= 1000));
     }
 
-    // ---- Phase 1: shared curriculum (read-only for apps) --------------------------------
-    // Only the owner's import script (Admin SDK, which bypasses these rules) can write.
-    // Apps can read published versions only. Drafts stay invisible to students.
+    // ---- Phase 1: shared curriculum -------------------------------------------------------
+    // Students can read published curriculum only. Only a listed curriculum admin can write.
+    // The admins collection can be edited only from the Firebase console, never from an app.
+    function isCurriculumAdmin() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
     match /curriculumVersions/{versionId} {
-      allow get: if isVerified() && isValidId(versionId) && resource.data.status == 'published';
-      allow list: if isVerified() && resource.data.status == 'published';
-      allow write: if false;
+      allow get: if isValidId(versionId) && isVerified()
+        && (resource.data.status == 'published' || isCurriculumAdmin());
+      allow list: if isVerified() && (resource.data.status == 'published' || isCurriculumAdmin());
+      // A draft can be written freely by an admin. A published version is frozen:
+      // the only allowed change is retiring it, which leaves every other field untouched.
+      allow create: if isValidId(versionId) && isCurriculumAdmin() && request.resource.data.status == 'draft';
+      allow update: if isValidId(versionId) && isCurriculumAdmin() && (
+        (resource.data.status == 'draft' && request.resource.data.status in ['draft', 'published'])
+        || (resource.data.status == 'published' && request.resource.data.status == 'retired'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+      );
+      allow delete: if false;
 
       match /nodes/{nodeId} {
-        allow get: if isVerified() && isValidId(versionId) && isValidId(nodeId)
-          && get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published';
+        allow get: if isValidId(versionId) && isValidId(nodeId) && isVerified()
+          && (get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published'
+              || isCurriculumAdmin());
         allow list: if isVerified()
-          && get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published';
-        allow write: if false;
+          && (get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published'
+              || isCurriculumAdmin());
+        // Nodes can only be written while their version is a draft (checked after the batch).
+        allow create, update: if isValidId(versionId) && isValidId(nodeId) && isCurriculumAdmin()
+          && getAfter(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'draft'
+          && request.resource.data.id == nodeId
+          && request.resource.data.versionId == versionId;
+        allow delete: if false;
       }
     }
 

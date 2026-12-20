@@ -32,8 +32,17 @@ describe('STUDY X Firestore Security Rules Static & Contract Audit', () => {
     assert.ok(writes.length >= 25, `Expected >=25 write rules, found ${writes.length}`);
     for (const rule of writes) {
       if (rule.includes('if false;')) continue;
-      assert.match(rule, /isVerifiedOwner\(userId\)/, `Write rule missing isVerifiedOwner: ${rule}`);
+      // Student data needs the verified owner. Shared curriculum needs a verified listed admin.
+      assert.match(rule, /isVerifiedOwner\(userId\)|isCurriculumAdmin\(\)/, `Write rule missing isVerifiedOwner or isCurriculumAdmin: ${rule}`);
     }
+  });
+
+  it('never lets any rule delete curriculum, and keeps admins out of app reach', () => {
+    assert.match(rules, /match \/admins\/\{adminId\}\s*\{[\s\S]*?allow list, write: if false;/);
+    const curriculum = rules.slice(rules.indexOf('match /curriculumVersions/'), rules.indexOf('match /users/{userId}'));
+    const deletes = curriculum.match(/allow delete:[^;]*;/g) ?? [];
+    assert.ok(deletes.length >= 2, 'expected delete rules on versions and nodes');
+    for (const d of deletes) assert.match(d, /if false;/, `curriculum delete must be denied: ${d}`);
   });
 
   it('requires verified ownership for profile and subcollection reads', () => {

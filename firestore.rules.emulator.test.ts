@@ -173,3 +173,46 @@ describe('Phase 1 curriculum rules', () => {
     }));
   });
 });
+
+describe('Phase 1 curriculum admin rules', () => {
+  const verified = (uid: string) => testEnv.authenticatedContext(uid, { email: `${uid}@example.test`, email_verified: true }).firestore();
+
+  before(async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'admins/admin-1'), { createdAt: new Date() });
+    });
+  });
+
+  it('lets an admin create a draft version and its nodes, and read drafts', async () => {
+    const db = verified('admin-1');
+    await assertSucceeds(setDoc(doc(db, 'curriculumVersions/adm-draft'), { id: 'adm-draft', status: 'draft' }));
+    await assertSucceeds(setDoc(doc(db, 'curriculumVersions/adm-draft/nodes/n1'), { id: 'n1', versionId: 'adm-draft', title: 'One' }));
+    await assertSucceeds(getDoc(doc(db, 'curriculumVersions/adm-draft/nodes/n1')));
+  });
+
+  it('refuses curriculum writes from non-admins', async () => {
+    const db = verified('student-a');
+    await assertFails(setDoc(doc(db, 'curriculumVersions/hack'), { id: 'hack', status: 'draft' }));
+    await assertFails(getDoc(doc(db, 'curriculumVersions/adm-draft')));
+  });
+
+  it('refuses to create a version that is already published', async () => {
+    await assertFails(setDoc(doc(verified('admin-1'), 'curriculumVersions/born-published'), { id: 'born-published', status: 'published' }));
+  });
+
+  it('freezes a published version: no node edits, no deletes, only retiring', async () => {
+    const db = verified('admin-1');
+    await assertSucceeds(updateDoc(doc(db, 'curriculumVersions/adm-draft'), { status: 'published' }));
+    await assertFails(setDoc(doc(db, 'curriculumVersions/adm-draft/nodes/n1'), { id: 'n1', versionId: 'adm-draft', title: 'Changed' }));
+    await assertFails(deleteDoc(doc(db, 'curriculumVersions/adm-draft/nodes/n1')));
+    await assertFails(deleteDoc(doc(db, 'curriculumVersions/adm-draft')));
+    await assertFails(updateDoc(doc(db, 'curriculumVersions/adm-draft'), { status: 'retired', id: 'other' }));
+    await assertSucceeds(updateDoc(doc(db, 'curriculumVersions/adm-draft'), { status: 'retired' }));
+  });
+
+  it('never lets anyone change the admins list from an app', async () => {
+    await assertFails(setDoc(doc(verified('student-a'), 'admins/student-a'), { createdAt: new Date() }));
+    await assertFails(setDoc(doc(verified('admin-1'), 'admins/admin-2'), { createdAt: new Date() }));
+  });
+});
