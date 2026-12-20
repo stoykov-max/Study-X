@@ -261,6 +261,10 @@ export function createRateLimiter(options: {
   maxTrackedKeys?: number;
 }): RateLimiter {
   const { windowMs, maxRequests, maxTrackedKeys = 5000 } = options;
+  if (!Number.isInteger(windowMs) || windowMs < 1 || !Number.isInteger(maxRequests) || maxRequests < 1
+    || !Number.isInteger(maxTrackedKeys) || maxTrackedKeys < 1) {
+    throw new Error('Rate limiter settings must be positive integers.');
+  }
   const buckets = new Map<string, number[]>();
 
   const prune = (nowMs: number) => {
@@ -273,16 +277,6 @@ export function createRateLimiter(options: {
         buckets.set(key, kept);
       }
     }
-    // Evict oldest keys if map exceeds safety cap
-    if (buckets.size > maxTrackedKeys) {
-      const overflow = buckets.size - maxTrackedKeys;
-      let removed = 0;
-      for (const key of buckets.keys()) {
-        buckets.delete(key);
-        removed += 1;
-        if (removed >= overflow) break;
-      }
-    }
   };
 
   return {
@@ -292,6 +286,13 @@ export function createRateLimiter(options: {
       }
       const cutoff = nowMs - windowMs;
       const existing = (buckets.get(key) ?? []).filter((ts) => ts > cutoff);
+
+      // Fail closed for new identities instead of evicting active buckets under key-flood pressure.
+      if (existing.length === 0 && !buckets.has(key) && buckets.size >= maxTrackedKeys) {
+        const oldestActive = Math.min(...Array.from(buckets.values()).flat());
+        const retryAfterSec = Math.max(1, Math.ceil((oldestActive + windowMs - nowMs) / 1000));
+        return { allowed: false, remaining: 0, retryAfterSec };
+      }
 
       if (existing.length >= maxRequests) {
         const oldest = existing[0] ?? nowMs;
@@ -349,6 +350,11 @@ export function validateTutorPayload(body: unknown): PayloadValidationResult {
   }
 
   const record = body as Record<string, unknown>;
+  const allowedFields = new Set(['prompt', 'mode', 'subject', 'chapter', 'grade', 'board', 'history']);
+  const unknownFields = Object.keys(record).filter((field) => !allowedFields.has(field));
+  if (unknownFields.length) {
+    return { ok: false, error: `Unsupported request field: ${unknownFields[0]}.`, code: 'UNKNOWN_FIELD' };
+  }
   if (typeof record.prompt !== 'string') {
     return { ok: false, error: 'Please enter a question or topic before sending.', code: 'INVALID_PROMPT' };
   }
@@ -388,11 +394,16 @@ export function validateTutorPayload(body: unknown): PayloadValidationResult {
     if (record.history.length > 12) {
       return { ok: false, error: 'Conversation history exceeds the maximum of 12 messages.', code: 'HISTORY_TOO_LARGE' };
     }
-    for (const item of record.history.slice(-6)) {
+    let totalHistoryCharacters = 0;
+    for (const [index, item] of record.history.entries()) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         return { ok: false, error: 'Invalid conversation history entry.', code: 'INVALID_HISTORY_ITEM' };
       }
       const entry = item as Record<string, unknown>;
+      const unknownHistoryFields = Object.keys(entry).filter((field) => field !== 'role' && field !== 'content');
+      if (unknownHistoryFields.length) {
+        return { ok: false, error: 'Unsupported conversation history field.', code: 'UNKNOWN_HISTORY_FIELD' };
+      }
       if (entry.role !== 'user' && entry.role !== 'assistant') {
         return { ok: false, error: 'Invalid message role in conversation history.', code: 'INVALID_HISTORY_ROLE' };
       }
@@ -403,7 +414,11 @@ export function validateTutorPayload(body: unknown): PayloadValidationResult {
       if (content.length > 4000) {
         return { ok: false, error: 'A conversation history message exceeds 4,000 characters.', code: 'HISTORY_ITEM_TOO_LONG' };
       }
-      if (content.length > 0) {
+      totalHistoryCharacters += content.length;
+      if (totalHistoryCharacters > 12_000) {
+        return { ok: false, error: 'Conversation history exceeds the 12,000 character total limit.', code: 'HISTORY_TOO_LARGE' };
+      }
+      if (index >= record.history.length - 6 && content.length > 0) {
         history.push({ role: entry.role, content: content.slice(0, 800) });
       }
     }

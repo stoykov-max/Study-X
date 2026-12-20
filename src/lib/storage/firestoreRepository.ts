@@ -6,8 +6,10 @@ import {
   getDoc,
   getDocs,
   limit,
+  startAfter,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -15,6 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   INITIAL_EXAM_COUNTDOWNS,
   INITIAL_TASKS,
@@ -29,7 +32,6 @@ import type {
   ScheduleBlock,
   StudentProfile,
   StudyResource,
-  StudyStoreData,
   StudyTask,
   Subject,
   ThemeMode,
@@ -37,6 +39,8 @@ import type {
   WeeklyActivityPoint,
 } from '../../types/study';
 import { OperationType, db, handleFirestoreError } from '../firebase';
+import { createStudyXBackup, parseStudyXBackup, type ActivityBackupRecord, type StudyXBackup } from './backup';
+import { deleteAllPages, splitIntoBatches } from './pagination';
 
 export const EMPTY_WEEKLY_ACTIVITY: WeeklyActivityPoint[] = [
   { day: 'Mon', hours: 0, target: 4, topicsCompleted: 0 },
@@ -745,16 +749,139 @@ export async function appendTutorMessagesDocs(uid: string, messages: TutorMessag
   }
 }
 
-export async function clearTutorHistoryDocs(uid: string, messageIds: string[]): Promise<void> {
+async function deleteSnapshotsInBatches<T extends { ref: ReturnType<typeof doc> }>(
+  snapshots: readonly T[],
+): Promise<void> {
+  for (const page of splitIntoBatches(snapshots)) {
+    const batch = writeBatch(db);
+    for (const snapshot of page) batch.delete(snapshot.ref);
+    await batch.commit();
+  }
+}
+
+async function deleteOwnedCollection(uid: string, subcollection: string): Promise<number> {
+  const colPath = `users/${uid}/${subcollection}`;
+  return deleteAllPages(
+    async (pageSize) => {
+      const snap = await getDocs(query(
+        collection(db, 'users', uid, subcollection),
+        where('ownerId', '==', uid),
+        limit(pageSize),
+      ));
+      return snap.docs;
+    },
+    async (page) => {
+      const batch = writeBatch(db);
+      for (const snapshot of page) batch.delete(snapshot.ref);
+      await batch.commit();
+    },
+  );
+}
+
+async function readAllOwnedDocs(uid: string, subcollection: string): Promise<QueryDocumentSnapshot[]> {
+  const all: QueryDocumentSnapshot[] = [];
+  const col = collection(db, 'users', uid, subcollection);
+  let cursor: QueryDocumentSnapshot | undefined;
+  for (let pageNumber = 0; pageNumber < 100_000; pageNumber += 1) {
+    const snap = cursor
+      ? await getDocs(query(col, where('ownerId', '==', uid), startAfter(cursor), limit(400)))
+      : await getDocs(query(col, where('ownerId', '==', uid), limit(400)));
+    if (snap.empty) return all;
+    all.push(...snap.docs);
+    if (snap.docs.length < 400) return all;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  throw new Error(`Reading ${subcollection} stopped after reaching the safety page limit.`);
+}
+
+export async function clearTutorHistoryDocs(uid: string): Promise<void> {
   const path = `users/${uid}/tutorHistory`;
   try {
-    const batch = writeBatch(db);
-    for (const id of messageIds.slice(0, 100)) {
-      batch.delete(doc(db, 'users', uid, 'tutorHistory', id));
-    }
-    await batch.commit();
+    await deleteOwnedCollection(uid, 'tutorHistory');
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function replaceStudentSyllabus(
+  uid: string,
+  board: EducationBoard,
+  grade: string,
+): Promise<void> {
+  const path = `users/${uid}`;
+  let replacementStaged = false;
+  try {
+    const templates = createBoardTemplateSubjects(board, grade).slice(0, 3);
+    const newSubjects: Array<{ id: string; data: Record<string, unknown> }> = [];
+    const newChapters: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+    for (const subject of templates) {
+      const subjectId = doc(collection(db, 'users', uid, 'subjects')).id;
+      newSubjects.push({
+        id: subjectId,
+        data: stripUndefined({
+          id: subjectId,
+          ownerId: uid,
+          name: subject.name.slice(0, 100),
+          code: subject.code.slice(0, 10),
+          instructor: subject.instructor.slice(0, 120),
+          color: /^#[0-9a-fA-F]{6}$/.test(subject.color) ? subject.color : '#3B82F6',
+          description: subject.description.slice(0, 400),
+          examDate: subject.examDate.slice(0, 32),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      });
+
+      const firstChapter = subject.chapters[0];
+      if (firstChapter) {
+        const chapterId = doc(collection(db, 'users', uid, 'chapters')).id;
+        newChapters.push({
+          id: chapterId,
+          data: {
+            id: chapterId,
+            ownerId: uid,
+            subjectId,
+            title: firstChapter.title.slice(0, 160),
+            order: firstChapter.order,
+            weightageMarks: Math.max(0, Math.min(200, firstChapter.weightageMarks)),
+            targetDate: firstChapter.targetDate.slice(0, 32),
+            topics: firstChapter.topics.slice(0, 50),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    await replaceOnlySyllabusCollections({
+      readPreviousSubjects: () => readAllOwnedDocs(uid, 'subjects'),
+      readPreviousChapters: () => readAllOwnedDocs(uid, 'chapters'),
+      stageReplacement: async () => {
+        const stagedBatch = writeBatch(db);
+        for (const subject of newSubjects) {
+          stagedBatch.set(doc(db, 'users', uid, 'subjects', subject.id), subject.data);
+        }
+        for (const chapter of newChapters) {
+          stagedBatch.set(doc(db, 'users', uid, 'chapters', chapter.id), chapter.data);
+        }
+        stagedBatch.update(doc(db, 'users', uid), {
+          board,
+          grade,
+          sampleSeeded: true,
+          updatedAt: serverTimestamp(),
+        });
+        await stagedBatch.commit();
+      },
+      markReplacementStaged: () => { replacementStaged = true; },
+      deletePreviousSubjects: (records) => deleteSnapshotsInBatches(records),
+      deletePreviousChapters: (records) => deleteSnapshotsInBatches(records),
+    });
+  } catch (error) {
+    if (replacementStaged) {
+      throw new Error('The new syllabus was saved, but cleanup of some previous syllabus records failed. No non-syllabus collections were targeted; retry the replacement to finish cleanup.');
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
@@ -862,192 +989,224 @@ export async function clearAllStudentSubcollections(uid: string): Promise<void> 
     'activity',
   ];
 
-  for (const sub of subcollections) {
-    const colPath = `users/${uid}/${sub}`;
-    try {
-      const snap = await getDocs(query(collection(db, 'users', uid, sub), where('ownerId', '==', uid), limit(100)));
-      if (snap.empty) continue;
-      const batch = writeBatch(db);
-      for (const docSnap of snap.docs) {
-        batch.delete(docSnap.ref);
-      }
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, colPath);
-    }
-  }
-
   try {
+    for (const sub of subcollections) {
+      await deleteOwnedCollection(uid, sub);
+    }
     await updateDoc(doc(db, 'users', uid), {
       sampleSeeded: false,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
   }
 }
 
-export async function importStudentBackupToFirestore(uid: string, rawJson: string): Promise<void> {
-  const parsed = JSON.parse(rawJson) as Partial<StudyStoreData>;
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.subjects) || !parsed.profile) {
-    throw new Error('Invalid STUDY X backup file structure.');
-  }
+type BackupDocument = {
+  collectionName: string;
+  id: string;
+  data: Record<string, unknown>;
+};
 
-  await clearAllStudentSubcollections(uid);
+function backupDocument(uid: string, collectionName: string, id: string, fields: object): BackupDocument {
+  const fieldRecord = fields as Record<string, unknown>;
+  return {
+    collectionName,
+    id,
+    data: stripUndefined({
+      ...fieldRecord,
+      id,
+      ownerId: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: fieldRecord.updatedAt ?? serverTimestamp(),
+    }),
+  };
+}
 
-  const writes: Array<{ path: string; fn: (b: ReturnType<typeof writeBatch>) => void }> = [];
-
-  for (const subject of parsed.subjects.slice(0, 30)) {
-    const subId = sanitizeId(subject.id, 'sub');
-    writes.push({
-      path: `users/${uid}/subjects/${subId}`,
-      fn: (b) =>
-        b.set(
-          doc(db, 'users', uid, 'subjects', subId),
-          stripUndefined({
-            id: subId,
-            ownerId: uid,
-            name: String(subject.name ?? 'Subject').slice(0, 100),
-            code: String(subject.code ?? 'SUB').slice(0, 10),
-            instructor: String(subject.instructor ?? '').slice(0, 120),
-            color: /^#[0-9a-fA-F]{6}$/.test(subject.color ?? '') ? subject.color : '#3B82F6',
-            description: String(subject.description ?? '').slice(0, 400),
-            examDate: String(subject.examDate ?? '').slice(0, 32),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-        ),
-    });
-
-    for (const ch of (subject.chapters ?? []).slice(0, 20)) {
-      const chId = sanitizeId(ch.id, 'ch');
-      writes.push({
-        path: `users/${uid}/chapters/${chId}`,
-        fn: (b) =>
-          b.set(doc(db, 'users', uid, 'chapters', chId), {
-            id: chId,
-            ownerId: uid,
-            subjectId: subId,
-            title: String(ch.title ?? 'Chapter').slice(0, 160),
-            order: typeof ch.order === 'number' ? ch.order : 1,
-            weightageMarks: Math.max(0, Math.min(200, Number(ch.weightageMarks) || 0)),
-            targetDate: String(ch.targetDate ?? '').slice(0, 32),
-            topics: Array.isArray(ch.topics) ? ch.topics.slice(0, 50) : [],
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-      });
+function buildBackupDocuments(uid: string, backup: StudyXBackup): BackupDocument[] {
+  const rows: BackupDocument[] = [];
+  for (const subject of backup.collections.subjects) {
+    const { chapters, ...subjectFields } = subject;
+    rows.push(backupDocument(uid, 'subjects', subject.id, subjectFields));
+    for (const chapter of chapters) {
+      const { id, ...chapterFields } = chapter;
+      rows.push(backupDocument(uid, 'chapters', id, { ...chapterFields, subjectId: subject.id }));
     }
   }
-
-  for (const att of (parsed.examAttempts ?? []).slice(0, 30)) {
-    const attId = sanitizeId(att.id, 'att');
-    writes.push({
-      path: `users/${uid}/examAttempts/${attId}`,
-      fn: (b) =>
-        b.set(doc(db, 'users', uid, 'examAttempts', attId), {
-          ...att,
-          id: attId,
-          ownerId: uid,
-          examTitle: String(att.examTitle ?? 'Assessment').slice(0, 160),
-          subjectIds: Array.isArray(att.subjectIds) ? att.subjectIds.slice(0, 20) : [],
-          reviews: Array.isArray(att.reviews) ? att.reviews.slice(0, 50) : [],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
+  for (const attempt of backup.collections.examAttempts) rows.push(backupDocument(uid, 'examAttempts', attempt.id, attempt));
+  for (const task of backup.collections.tasks) rows.push(backupDocument(uid, 'tasks', task.id, task));
+  for (const block of backup.collections.scheduleBlocks) rows.push(backupDocument(uid, 'scheduleBlocks', block.id, block));
+  for (const countdown of backup.collections.examCountdowns) rows.push(backupDocument(uid, 'examCountdowns', countdown.id, countdown));
+  for (const resource of backup.collections.resources) rows.push(backupDocument(uid, 'resources', resource.id, resource));
+  for (const message of backup.collections.tutorHistory) rows.push(backupDocument(uid, 'tutorHistory', message.id, message));
+  for (const activity of backup.collections.activity) {
+    rows.push({
+      collectionName: 'activity',
+      id: activity.dayKey,
+      data: {
+        dayKey: activity.dayKey,
+        ownerId: uid,
+        day: activity.day,
+        hours: activity.hours,
+        target: activity.target,
+        topicsCompleted: activity.topicsCompleted,
+        updatedAt: serverTimestamp(),
+      },
     });
   }
-
-  for (const task of (parsed.tasks ?? []).slice(0, 50)) {
-    const tId = sanitizeId(task.id, 'task');
-    writes.push({
-      path: `users/${uid}/tasks/${tId}`,
-      fn: (b) =>
-        b.set(
-          doc(db, 'users', uid, 'tasks', tId),
-          stripUndefined({
-            ...task,
-            id: tId,
-            ownerId: uid,
-            title: String(task.title ?? 'Task').slice(0, 200),
-            durationMinutes: Math.max(10, Math.min(480, Number(task.durationMinutes) || 30)),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-        ),
-    });
-  }
-
-  for (const block of (parsed.scheduleBlocks ?? []).slice(0, 50)) {
-    const bId = sanitizeId(block.id, 'sb');
-    writes.push({
-      path: `users/${uid}/scheduleBlocks/${bId}`,
-      fn: (b) =>
-        b.set(doc(db, 'users', uid, 'scheduleBlocks', bId), {
-          ...block,
-          id: bId,
-          ownerId: uid,
-          title: String(block.title ?? 'Study Block').slice(0, 160),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-    });
-  }
-
-  for (const cd of (parsed.examCountdowns ?? []).slice(0, 20)) {
-    const cdId = sanitizeId(cd.id, 'cd');
-    writes.push({
-      path: `users/${uid}/examCountdowns/${cdId}`,
-      fn: (b) =>
-        b.set(
-          doc(db, 'users', uid, 'examCountdowns', cdId),
-          stripUndefined({
-            ...cd,
-            id: cdId,
-            ownerId: uid,
-            title: String(cd.title ?? 'Exam').slice(0, 160),
-            syllabusNote: String(cd.syllabusNote ?? '').slice(0, 300),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-        ),
-    });
-  }
-
-  for (const res of (parsed.resources ?? []).slice(0, 50)) {
-    const resId = sanitizeId(res.id, 'res');
-    writes.push({
-      path: `users/${uid}/resources/${resId}`,
-      fn: (b) =>
-        b.set(
-          doc(db, 'users', uid, 'resources', resId),
-          stripUndefined({
-            ...res,
-            id: resId,
-            ownerId: uid,
-            title: String(res.title ?? 'Resource').slice(0, 180),
-            summary: String(res.summary ?? '').slice(0, 600),
-            updatedAt: String(res.updatedAt ?? new Date().toISOString().slice(0, 10)).slice(0, 32),
-            createdAt: serverTimestamp(),
-          }),
-        ),
-    });
-  }
-
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
-    const batch = writeBatch(db);
-    for (const w of writes.slice(i, i + CHUNK_SIZE)) w.fn(batch);
-    await batch.commit();
-  }
-
-  await updateStudentProfileDoc(uid, {
-    name: String(parsed.profile.name ?? 'Student').slice(0, 120),
-    board: parsed.profile.board,
-    grade: String(parsed.profile.grade ?? 'Class 12').slice(0, 60),
-    targetExam: String(parsed.profile.targetExam ?? 'Board Finals').slice(0, 120),
-    dailyGoalHours: Math.max(0.5, Math.min(16, Number(parsed.profile.dailyGoalHours) || 4)),
-    weeklyGoalHours: Math.max(0.5, Math.min(112, Number(parsed.profile.weeklyGoalHours) || 28)),
-    theme: parsed.theme === 'light' ? 'light' : 'dark',
-  });
+  return rows;
 }
+
+function pickedDocument<T>(snapshot: QueryDocumentSnapshot, keys: readonly string[]): T {
+  const raw = snapshot.data();
+  const result: Record<string, unknown> = { id: snapshot.id };
+  for (const key of keys) {
+    if (raw[key] !== undefined) result[key] = raw[key];
+  }
+  return result as T;
+}
+
+export async function exportStudentBackup(uid: string): Promise<string> {
+  try {
+    const profileSnapshot = await getDoc(doc(db, 'users', uid));
+    if (!profileSnapshot.exists()) throw new Error('Student profile is unavailable for backup.');
+    const profileData = profileSnapshot.data();
+    const subjectDocs = await readAllOwnedDocs(uid, 'subjects');
+    const chapterDocs = await readAllOwnedDocs(uid, 'chapters');
+    const attempts = (await readAllOwnedDocs(uid, 'examAttempts')).map((d) => pickedDocument(d, [
+      'examTitle', 'subjectIds', 'date', 'durationMinutes', 'timeSpentSeconds', 'totalMarks',
+      'obtainedMarks', 'negativeMarksTotal', 'percentage', 'correctCount', 'incorrectCount',
+      'unattemptedCount', 'pendingReviewCount', 'negativeMarkingEnabled', 'negativeMarksMcq', 'reviews',
+    ]));
+    const tasks = (await readAllOwnedDocs(uid, 'tasks')).map((d) => pickedDocument(d, [
+      'title', 'subjectId', 'chapterTitle', 'dueDate', 'durationMinutes', 'priority', 'completed', 'type',
+    ]));
+    const scheduleBlocks = (await readAllOwnedDocs(uid, 'scheduleBlocks')).map((d) => pickedDocument(d, [
+      'dayOfWeek', 'startTime', 'endTime', 'subjectId', 'title', 'completed',
+    ]));
+    const examCountdowns = (await readAllOwnedDocs(uid, 'examCountdowns')).map((d) => pickedDocument(d, [
+      'title', 'subjectId', 'date', 'syllabusNote',
+    ]));
+    const resources = (await readAllOwnedDocs(uid, 'resources')).map((d) => pickedDocument(d, [
+      'title', 'subjectId', 'category', 'format', 'sizeLabel', 'updatedAt', 'summary', 'bookmarked', 'isCustom', 'externalUrl',
+    ]));
+    const tutorHistory = (await readAllOwnedDocs(uid, 'tutorHistory')).map((d) => pickedDocument(d, [
+      'role', 'mode', 'content', 'timestamp', 'subjectName', 'chapterTitle', 'model',
+    ]));
+    const activity: ActivityBackupRecord[] = (await readAllOwnedDocs(uid, 'activity')).map((d) => {
+      const raw = d.data();
+      return {
+        dayKey: d.id,
+        day: String(raw.day ?? ''),
+        hours: Number(raw.hours),
+        target: Number(raw.target),
+        topicsCompleted: Number(raw.topicsCompleted),
+      };
+    });
+
+    const chaptersBySubject = new Map<string, Array<Record<string, unknown>>>();
+    const knownSubjectIds = new Set(subjectDocs.map((d) => d.id));
+    for (const chapterDoc of chapterDocs) {
+      const raw = chapterDoc.data();
+      const subjectId = String(raw.subjectId ?? '');
+      if (!knownSubjectIds.has(subjectId)) {
+        throw new Error('Backup stopped because an unassigned chapter record needs repair first. No backup file was created.');
+      }
+      const chapters = chaptersBySubject.get(subjectId) ?? [];
+      chapters.push(pickedDocument(chapterDoc, ['title', 'order', 'weightageMarks', 'targetDate', 'topics']));
+      chaptersBySubject.set(subjectId, chapters);
+    }
+    const subjects = subjectDocs.map((d) => ({
+      ...pickedDocument<Record<string, unknown>>(d, ['name', 'code', 'instructor', 'color', 'description', 'examDate']),
+      chapters: (chaptersBySubject.get(d.id) ?? []).sort((a, b) => Number(a.order) - Number(b.order)),
+    }));
+
+    const backup = createStudyXBackup({
+      profile: {
+        name: String(profileData.name ?? ''),
+        grade: String(profileData.grade ?? ''),
+        board: profileData.board as EducationBoard,
+        targetExam: String(profileData.targetExam ?? ''),
+        dailyGoalHours: Number(profileData.dailyGoalHours),
+        weeklyGoalHours: Number(profileData.weeklyGoalHours),
+        avatarUrl: String(profileData.avatarUrl ?? ''),
+      },
+      theme: (profileData.theme === 'light' ? 'light' : 'dark') as ThemeMode,
+      collections: {
+        subjects: subjects as unknown as StudyXBackup['collections']['subjects'],
+        examAttempts: attempts as unknown as StudyXBackup['collections']['examAttempts'],
+        tasks: tasks as unknown as StudyXBackup['collections']['tasks'],
+        scheduleBlocks: scheduleBlocks as unknown as StudyXBackup['collections']['scheduleBlocks'],
+        examCountdowns: examCountdowns as unknown as StudyXBackup['collections']['examCountdowns'],
+        resources: resources as unknown as StudyXBackup['collections']['resources'],
+        tutorHistory: tutorHistory as unknown as StudyXBackup['collections']['tutorHistory'],
+        activity,
+      },
+    });
+    const json = JSON.stringify(backup, null, 2);
+    const validated = parseStudyXBackup(json);
+    if (new TextEncoder().encode(json).byteLength > 20 * 1024 * 1024) {
+      throw new Error('Account data exceeds the 20 MB export limit.');
+    }
+    if (validated.warnings.length) throw new Error('Export validation returned unexpected warnings.');
+    return json;
+  } catch (error) {
+    if (error instanceof Error && !error.message.startsWith('{')) throw error;
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+}
+
+export async function importStudentBackupToFirestore(uid: string, rawJson: string): Promise<string[]> {
+  // Parsing and complete validation happen before any Firestore read or write.
+  const { backup, warnings } = parseStudyXBackup(rawJson);
+  const writes = buildBackupDocuments(uid, backup);
+  const originalProfile = await getDoc(doc(db, 'users', uid));
+  if (!originalProfile.exists()) throw new Error('Student profile is unavailable. Sign in again before importing.');
+  let restored = 0;
+  let existing = 0;
+
+  try {
+    // Transactions create only missing IDs. Existing records are never overwritten or deleted.
+    for (const page of splitIntoBatches(writes, 100)) {
+      const result = await runTransaction(db, async (transaction) => {
+        const refs = page.map((entry) => doc(db, 'users', uid, entry.collectionName, entry.id));
+        const snapshots = await Promise.all(refs.map((ref) => transaction.get(ref)));
+        let createdInPage = 0;
+        let existingInPage = 0;
+        for (let index = 0; index < page.length; index += 1) {
+          if (snapshots[index]?.exists()) {
+            existingInPage += 1;
+            continue;
+          }
+          transaction.set(refs[index]!, page[index]!.data);
+          createdInPage += 1;
+        }
+        return { created: createdInPage, existing: existingInPage };
+      });
+      restored += result.created;
+      existing += result.existing;
+    }
+
+    await updateStudentProfileDoc(uid, {
+      name: backup.profile.name,
+      board: backup.profile.board,
+      grade: backup.profile.grade,
+      targetExam: backup.profile.targetExam,
+      dailyGoalHours: backup.profile.dailyGoalHours,
+      weeklyGoalHours: backup.profile.weeklyGoalHours,
+      avatarUrl: backup.profile.avatarUrl,
+      theme: backup.theme,
+    });
+  } catch {
+    throw new Error(
+      `Backup import stopped after adding ${restored} of ${writes.length} missing records. Existing data was not cleared or overwritten. Retry the same backup to continue safely.`,
+    );
+  }
+
+  if (existing > 0) {
+    warnings.push(`${existing} backup records matched IDs already in this account and were left unchanged to protect current data.`);
+  }
+  warnings.push('Import adds missing records and updates profile preferences; records absent from the backup are preserved. Account email and derived streak are not imported.');
+  return warnings;
+}
+import { replaceOnlySyllabusCollections } from './syllabusReplacement';

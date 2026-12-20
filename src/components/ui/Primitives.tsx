@@ -221,6 +221,8 @@ export function ConfirmDialog({
   description,
   confirmLabel = 'Confirm',
   destructive = false,
+  confirmDisabled = false,
+  cancelDisabled = false,
   onConfirm,
   onCancel,
 }: {
@@ -229,6 +231,8 @@ export function ConfirmDialog({
   description: string;
   confirmLabel?: string;
   destructive?: boolean;
+  confirmDisabled?: boolean;
+  cancelDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -252,18 +256,20 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            disabled={cancelDisabled}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onConfirm}
+            disabled={confirmDisabled}
             className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors ${
               destructive
                 ? 'bg-red-600 hover:bg-red-700'
                 : 'bg-[#3B82F6] hover:bg-[#2563EB]'
-            }`}
+            } disabled:cursor-not-allowed disabled:opacity-60`}
           >
             {confirmLabel}
           </button>

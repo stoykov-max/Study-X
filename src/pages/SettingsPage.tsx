@@ -20,6 +20,7 @@ import {
 } from '../lib/storage/firebaseAdapter';
 import type { EducationBoard } from '../types/study';
 import { ConfirmDialog, PageHeading, SectionHeader, Surface } from '../components/ui/Primitives';
+import { MAX_BACKUP_BYTES, parseStudyXBackup } from '../lib/storage/backup';
 
 export function SettingsPage() {
   const { user, logout } = useAuth();
@@ -46,6 +47,9 @@ export function SettingsPage() {
   const [backupError, setBackupError] = useState('');
   const [busyAction, setBusyAction] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [confirmImportOpen, setConfirmImportOpen] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<string | null>(null);
+  const [pendingBackupWarnings, setPendingBackupWarnings] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Sync form when switching authenticated student accounts
@@ -91,41 +95,77 @@ export function SettingsPage() {
     setProfileMessage('Profile saved to Cloud Firestore.');
   };
 
-  const handleExport = () => {
-    const json = exportBackup();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `study-x-${user?.uid.slice(0, 8) ?? 'student'}-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExport = async () => {
+    setBusyAction(true);
     setBackupError('');
-    setBackupMessage('JSON backup exported for this student account.');
+    setBackupMessage('');
+    try {
+      const json = await exportBackup();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `study-x-${user?.uid.slice(0, 8) ?? 'student'}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupMessage('Complete version 3 backup exported, including full tutor and dated activity history.');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Failed to export backup.');
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_BACKUP_BYTES) {
+      setBackupError(`Backup exceeds the ${MAX_BACKUP_BYTES / (1024 * 1024)} MB size limit.`);
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      setBusyAction(true);
-      setBackupError('');
-      setBackupMessage('');
-      void importBackup(String(reader.result ?? ''))
-        .then(() => {
-          setBackupMessage('Backup imported strictly into your Cloud Firestore account.');
-        })
-        .catch((err: unknown) => {
-          setBackupError(err instanceof Error ? err.message : 'Failed to import backup file.');
-        })
-        .finally(() => setBusyAction(false));
+      const raw = String(reader.result ?? '');
+      try {
+        const parsed = parseStudyXBackup(raw);
+        setPendingBackup(raw);
+        setPendingBackupWarnings(parsed.warnings);
+        setBackupError('');
+        setBackupMessage('');
+        setConfirmImportOpen(true);
+      } catch (err) {
+        setBackupError(err instanceof Error ? err.message : 'Invalid backup file. No account data was changed.');
+      }
     };
+    reader.onerror = () => setBackupError('Could not read the selected backup file. No account data was changed.');
     reader.readAsText(file);
     e.target.value = '';
   };
 
+  const handleConfirmImport = async () => {
+    if (!pendingBackup || busyAction) return;
+    setBusyAction(true);
+    setConfirmImportOpen(false);
+    setBackupError('');
+    setBackupMessage('');
+    try {
+      const warnings = await importBackup(pendingBackup);
+      const allWarnings = [...pendingBackupWarnings, ...warnings];
+      setBackupMessage(allWarnings.length
+        ? `Backup import completed. ${allWarnings.join(' ')}`
+        : 'Backup import completed. Existing data was preserved.');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Backup import failed. Existing data was not cleared.');
+    } finally {
+      setBusyAction(false);
+      setPendingBackup(null);
+      setPendingBackupWarnings([]);
+    }
+  };
+
   const handleLoadStarter = async () => {
+    if (busyAction) return;
     setBusyAction(true);
     setBackupError('');
     setBackupMessage('');
@@ -360,8 +400,9 @@ export function SettingsPage() {
               </button>
               <button
                 type="button"
+                disabled={busyAction}
                 onClick={handleExport}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <Download className="h-3.5 w-3.5" />
                 Export JSON
@@ -392,6 +433,11 @@ export function SettingsPage() {
                 Clear Account Data
               </button>
             </div>
+            {busyAction && (
+              <p role="status" aria-live="polite" className="mt-3 text-xs font-medium text-blue-600 dark:text-blue-400">
+                Processing this student's Firestore data. Keep this page open until the operation finishes.
+              </p>
+            )}
             {backupMessage && (
               <p className="mt-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                 {backupMessage}
@@ -452,13 +498,18 @@ export function SettingsPage() {
 
       <ConfirmDialog
         open={confirmResetOpen}
-        title="Clear all academic records for this student?"
-        description="This permanently deletes your subjects, chapters, exam attempts, tasks, schedule blocks, countdowns, resources, and tutor history from Cloud Firestore. Other student accounts are completely unaffected."
-        confirmLabel="Clear My Data"
+        title="Clear this student's academic records?"
+        description="This permanently deletes this account's subjects, chapters, exam attempts, tasks, schedule blocks, countdowns, resources, tutor history, and activity history. Your sign-in identity and profile document remain. Other student accounts are unaffected."
+        confirmLabel={busyAction ? 'Clearing…' : 'Clear My Data'}
         destructive
+        confirmDisabled={busyAction}
+        cancelDisabled={busyAction}
         onConfirm={() => {
+          if (busyAction) return;
           setConfirmResetOpen(false);
           setBusyAction(true);
+          setBackupError('');
+          setBackupMessage('');
           void resetAllData()
             .then(() => setBackupMessage('Your account records were cleared.'))
             .catch((err: unknown) =>
@@ -466,7 +517,25 @@ export function SettingsPage() {
             )
             .finally(() => setBusyAction(false));
         }}
-        onCancel={() => setConfirmResetOpen(false)}
+        onCancel={() => {
+          if (!busyAction) setConfirmResetOpen(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmImportOpen}
+        title="Import this backup additively?"
+        description={`The validated backup will add records whose IDs are not already present; existing records with matching IDs will be preserved and skipped. Profile preferences may be updated, but this account's identity, email, and current streak will not be imported.${pendingBackupWarnings.length ? ` ${pendingBackupWarnings.join(' ')}` : ''}`}
+        confirmLabel={busyAction ? 'Importing…' : 'Import Backup'}
+        confirmDisabled={busyAction || !pendingBackup}
+        cancelDisabled={busyAction}
+        onConfirm={() => void handleConfirmImport()}
+        onCancel={() => {
+          if (busyAction) return;
+          setConfirmImportOpen(false);
+          setPendingBackup(null);
+          setPendingBackupWarnings([]);
+        }}
       />
     </div>
   );

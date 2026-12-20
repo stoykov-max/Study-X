@@ -171,6 +171,17 @@ describe('Per-Student Sliding-Window Rate Limiter', () => {
     // After window elapses, Student A can send again
     assert.equal(limiter.check('uid:studentA', t0 + 61_000).allowed, true);
   });
+
+  it('fails closed at tracked-key capacity without evicting an active student bucket', () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, maxRequests: 2, maxTrackedKeys: 1 });
+    const t0 = 1_700_000_000_000;
+    assert.equal(limiter.check('uid:studentA', t0).allowed, true);
+    const newKey = limiter.check('uid:studentB', t0 + 1000);
+    assert.equal(newKey.allowed, false);
+    assert.ok(newKey.retryAfterSec >= 1);
+    assert.equal(limiter.check('uid:studentA', t0 + 2000).allowed, true);
+    assert.equal(limiter.size(), 1);
+  });
 });
 
 describe('AI Tutor Payload Validation', () => {
