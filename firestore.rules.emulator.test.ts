@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeTestEnvironment, assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ID = 'demo-study-x-phase-0';
@@ -91,5 +91,85 @@ describe('Firestore Emulator student data rules', () => {
       email: 'b@example.test', email_verified: true,
     }).firestore();
     await assertFails(deleteDoc(doc(studentBDb, 'users/student-a/subjects/math')));
+  });
+});
+
+describe('Phase 1 curriculum rules', () => {
+  const verified = (uid: string) => testEnv.authenticatedContext(uid, { email: `${uid}@example.test`, email_verified: true }).firestore();
+  const unverified = (uid: string) => testEnv.authenticatedContext(uid, { email: `${uid}@example.test`, email_verified: false }).firestore();
+
+  before(async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'curriculumVersions/pub-v1'), { id: 'pub-v1', status: 'published' });
+      await setDoc(doc(db, 'curriculumVersions/pub-v1/nodes/ch-1'), { id: 'ch-1', title: 'Chapter one' });
+      await setDoc(doc(db, 'curriculumVersions/draft-v1'), { id: 'draft-v1', status: 'draft' });
+      await setDoc(doc(db, 'curriculumVersions/draft-v1/nodes/ch-1'), { id: 'ch-1', title: 'Hidden draft chapter' });
+    });
+  });
+
+  it('lets verified students read published curriculum only', async () => {
+    const db = verified('student-a');
+    await assertSucceeds(getDoc(doc(db, 'curriculumVersions/pub-v1')));
+    await assertSucceeds(getDoc(doc(db, 'curriculumVersions/pub-v1/nodes/ch-1')));
+    await assertSucceeds(getDocs(query(collection(db, 'curriculumVersions'), where('status', '==', 'published'))));
+    await assertFails(getDoc(doc(db, 'curriculumVersions/draft-v1')));
+    await assertFails(getDoc(doc(db, 'curriculumVersions/draft-v1/nodes/ch-1')));
+  });
+
+  it('denies curriculum reads to anonymous and unverified users', async () => {
+    await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'curriculumVersions/pub-v1')));
+    await assertFails(getDoc(doc(unverified('student-a'), 'curriculumVersions/pub-v1')));
+  });
+
+  it('never lets an app write or delete curriculum', async () => {
+    const db = verified('student-a');
+    await assertFails(setDoc(doc(db, 'curriculumVersions/pub-v1'), { id: 'pub-v1', status: 'published' }));
+    await assertFails(setDoc(doc(db, 'curriculumVersions/pub-v1/nodes/ch-2'), { id: 'ch-2' }));
+    await assertFails(deleteDoc(doc(db, 'curriculumVersions/pub-v1/nodes/ch-1')));
+  });
+
+  it('lets a verified owner create, update and delete their own progress', async () => {
+    const db = verified('student-a');
+    const ref = doc(db, 'users/student-a/curriculumProgress/ch-1');
+    await assertSucceeds(setDoc(ref, {
+      id: 'ch-1', ownerId: 'student-a', nodeId: 'ch-1', curriculumVersionId: 'pub-v1',
+      status: 'studied', confidence: 3, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(updateDoc(ref, { status: 'mastered', confidence: 5, updatedAt: serverTimestamp() }));
+    await assertSucceeds(getDoc(ref));
+    await assertSucceeds(deleteDoc(ref));
+  });
+
+  it('rejects invalid progress and attempts to store demonstrated results', async () => {
+    const db = verified('student-a');
+    const base = {
+      id: 'ch-2', ownerId: 'student-a', nodeId: 'ch-2', curriculumVersionId: 'pub-v1',
+      status: 'studied', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    };
+    const ref = doc(db, 'users/student-a/curriculumProgress/ch-2');
+    await assertFails(setDoc(ref, { ...base, status: 'expert' }));
+    await assertFails(setDoc(ref, { ...base, confidence: 9 }));
+    await assertFails(setDoc(ref, { ...base, accuracy: 1 }));
+    await assertFails(setDoc(ref, { ...base, ownerId: 'student-b' }));
+  });
+
+  it('keeps one student from reading or writing another student progress', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'users/student-a/curriculumProgress/ch-9'), {
+        id: 'ch-9', ownerId: 'student-a', nodeId: 'ch-9', curriculumVersionId: 'pub-v1',
+        status: 'studied', createdAt: new Date(), updatedAt: new Date(),
+      });
+    });
+    const other = verified('student-b');
+    await assertFails(getDoc(doc(other, 'users/student-a/curriculumProgress/ch-9')));
+    await assertFails(setDoc(doc(other, 'users/student-a/curriculumProgress/ch-8'), {
+      id: 'ch-8', ownerId: 'student-a', nodeId: 'ch-8', curriculumVersionId: 'pub-v1',
+      status: 'studied', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+    await assertFails(setDoc(doc(unverified('student-a'), 'users/student-a/curriculumProgress/ch-7'), {
+      id: 'ch-7', ownerId: 'student-a', nodeId: 'ch-7', curriculumVersionId: 'pub-v1',
+      status: 'studied', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
   });
 });
