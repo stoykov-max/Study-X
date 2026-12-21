@@ -14,6 +14,7 @@ import { StudyPlannerPage } from './pages/StudyPlannerPage';
 import { PerformanceAnalyticsPage } from './pages/PerformanceAnalyticsPage';
 import { ResourcesPage } from './pages/ResourcesPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AdminCurriculumPage } from './pages/AdminCurriculumPage';
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -94,6 +95,7 @@ function AuthenticatedWorkspace() {
             <Route path="/analytics" element={<PerformanceAnalyticsPage />} />
             <Route path="/resources" element={<ResourcesPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/admin/curriculum" element={<AdminCurriculumPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </AppShell>

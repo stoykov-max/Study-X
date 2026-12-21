@@ -313,6 +313,68 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidProgressStatus(status) {
+      return status in ['not_started', 'studied_partially', 'studied', 'not_revised', 'completed', 'mastered'];
+    }
+
+    // Self-reported progress only. Demonstrated results come from exam attempts, never from here.
+    function isValidCurriculumProgress(data, userId, nodeId) {
+      return data.keys().hasOnly([
+          'id', 'ownerId', 'nodeId', 'curriculumVersionId', 'status',
+          'confidence', 'revisionCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['id', 'ownerId', 'nodeId', 'curriculumVersionId', 'status', 'createdAt', 'updatedAt'])
+        && data.id == nodeId
+        && data.nodeId == nodeId
+        && data.ownerId == userId
+        && isValidId(data.curriculumVersionId)
+        && isValidProgressStatus(data.status)
+        && (!('confidence' in data) || (data.confidence is int && data.confidence >= 1 && data.confidence <= 5))
+        && (!('revisionCount' in data) || (data.revisionCount is int && data.revisionCount >= 0 && data.revisionCount <= 1000));
+    }
+
+    // ---- Phase 1: shared curriculum -------------------------------------------------------
+    // Students can read published curriculum only. Only a listed curriculum admin can write.
+    // The admins collection can be edited only from the Firebase console, never from an app.
+    function isCurriculumAdmin() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerified() && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    match /curriculumVersions/{versionId} {
+      allow get: if isValidId(versionId) && isVerified()
+        && (resource.data.status == 'published' || isCurriculumAdmin());
+      allow list: if isVerified() && (resource.data.status == 'published' || isCurriculumAdmin());
+      // A draft can be written freely by an admin. A published version is frozen:
+      // the only allowed change is retiring it, which leaves every other field untouched.
+      allow create: if isValidId(versionId) && isCurriculumAdmin() && request.resource.data.status == 'draft';
+      allow update: if isValidId(versionId) && isCurriculumAdmin() && (
+        (resource.data.status == 'draft' && request.resource.data.status in ['draft', 'published'])
+        || (resource.data.status == 'published' && request.resource.data.status == 'retired'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+      );
+      allow delete: if false;
+
+      match /nodes/{nodeId} {
+        allow get: if isValidId(versionId) && isValidId(nodeId) && isVerified()
+          && (get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published'
+              || isCurriculumAdmin());
+        allow list: if isVerified()
+          && (get(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'published'
+              || isCurriculumAdmin());
+        // Nodes can only be written while their version is a draft (checked after the batch).
+        allow create, update: if isValidId(versionId) && isValidId(nodeId) && isCurriculumAdmin()
+          && getAfter(/databases/$(database)/documents/curriculumVersions/$(versionId)).data.status == 'draft'
+          && request.resource.data.id == nodeId
+          && request.resource.data.versionId == versionId;
+        allow delete: if false;
+      }
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -379,6 +441,26 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'order', 'weightageMarks', 'targetDate', 'updatedAt'])
           );
         allow delete: if isValidId(userId) && isValidId(chapterId) && isVerifiedOwner(userId);
+      }
+
+      match /curriculumProgress/{nodeId} {
+        allow get: if isValidId(userId) && isValidId(nodeId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(nodeId)
+          && isVerifiedOwner(userId)
+          && isValidCurriculumProgress(incoming(), userId, nodeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(nodeId)
+          && isVerifiedOwner(userId)
+          && isValidCurriculumProgress(incoming(), userId, nodeId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'curriculumVersionId', 'status', 'confidence', 'revisionCount', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(nodeId) && isVerifiedOwner(userId);
       }
 
       match /examAttempts/{attemptId} {
