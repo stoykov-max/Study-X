@@ -3,13 +3,12 @@ import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
 import {
-  type TutorMode,
   createRateLimiter,
   verifyFirebaseIdToken,
 } from './server/authAndRateLimit.ts';
 import { createTutorHandler } from './server/tutorRoute.ts';
+import { geminiProvider } from './server/providers/geminiProvider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,30 +35,6 @@ const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
 const tutorMinuteLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
 const tutorHourLimiter = createRateLimiter({ windowMs: 3_600_000, maxRequests: 60 });
 
-const MODE_INSTRUCTIONS: Record<TutorMode, string> = {
-  concept:
-    'Provide a crystal-clear concept explanation structured with: Core Principle, Intuition, Key Formula/Rules, and one worked example. Keep it concise, accurate, and tailored to the student level.',
-  'step-by-step':
-    'Solve or break down the academic query step by step with numbered reasoning steps, explicit intermediate equations or logic, and a clear Final Answer or Takeaway.',
-  doubt:
-    'Directly address the student misconception or doubt. Clarify why the confusion occurs, contrast the incorrect vs correct reasoning, and verify understanding with one quick check question.',
-  summary:
-    'Generate a crisp revision summary sheet with: Essential Definitions, Core Laws/Formulas, Common Exam Pitfalls, and a 3-point rapid recall checklist.',
-  practice:
-    'Generate 3 targeted practice questions (1 MCQ with options A–D, 1 short-answer, 1 analytical/long-answer) with brief marking hints and answers in a clearly separated Answer Key section at the end.',
-};
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-}
-
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -75,13 +50,13 @@ async function startServer() {
   app.use(express.json({ limit: '128kb' }));
 
   app.get('/api/ai/status', (_req: Request, res: Response) => {
-    const client = getGeminiClient();
+    const configured = geminiProvider.isConfigured();
     res.json({
-      configured: Boolean(client),
+      configured,
       authRequired: true,
-      model: client ? 'gemini-helium' : null,
+      model: configured ? 'gemini-helium' : null,
       provider: 'Server-side Gemini API proxy',
-      note: client
+      note: configured
         ? 'Live AI Tutor endpoint is active and protected by Firebase Authentication.'
         : 'GEMINI_API_KEY is not configured on the server. Set it in Settings > Secrets to enable live AI responses.',
     });
@@ -97,27 +72,8 @@ async function startServer() {
     },
     minuteLimiter: tutorMinuteLimiter,
     hourLimiter: tutorHourLimiter,
-    isConfigured: () => Boolean(getGeminiClient()),
-    generate: async ({ prompt, mode, subject, chapter, grade, board, history }) => {
-      const client = getGeminiClient();
-      if (!client) return null;
-      const systemInstruction = [
-        'You are the STUDY X Academic Tutor, a rigorous, clear, encouraging educator for students across Classes 1–12 and competitive exams.',
-        `Student context: ${grade} · ${board} · Subject: ${subject}${chapter ? ` · Chapter: ${chapter}` : ''}.`,
-        MODE_INSTRUCTIONS[mode],
-        'Use clean Markdown with short headings, bullet points, and clear plain-text or Unicode math notation. Never fabricate citations or claim external actions.',
-      ].join('\n');
-      const conversationContext = history.length > 0
-        ? `Previous context:\n${history.map((m) => `${m.role === 'user' ? 'Student' : 'Tutor'}: ${m.content}`).join('\n')}\n\nCurrent student request:\n${prompt}`
-        : prompt;
-      const interaction = await client.interactions.create({
-        model: 'gemini-helium',
-        input: conversationContext,
-        system_instruction: systemInstruction,
-        store: false,
-      });
-      return interaction.output_text?.trim() ?? null;
-    },
+    isConfigured: () => geminiProvider.isConfigured(),
+    generate: (request) => geminiProvider.generate(request),
   }));
 
   // Handle malformed/oversized JSON bodies explicitly
